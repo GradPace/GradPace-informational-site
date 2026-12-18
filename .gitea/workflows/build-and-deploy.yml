@@ -6,7 +6,7 @@ name: Build and Deploy
 # gradpace-info namespace.
 on:
   push:
-    branches: [main, master, ci-act-runners]
+    branches: [main, master]
     paths:
       - 'website/**'
       - 'k8s/**'
