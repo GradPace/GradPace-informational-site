@@ -1,0 +1,82 @@
+name: Build and Deploy
+
+# Runs on the Gitea act runners (host mode). Images are built with the in-cluster
+# BuildKit (buildkitd in the gitea-runner namespace) and pushed to GHCR; the deploy
+# job rolls the new image out to k3s with a service account limited to the
+# gradpace-info namespace.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'website/**'
+      - 'k8s/**'
+      - '.gitea/workflows/**'
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/gradpace/gradpace-informational-site/flask-app
+  BUILDKIT_ENDPOINT: tcp://buildkitd.gitea-runner.svc.cluster.local:1234
+
+concurrency:
+  group: deploy-gradpace-info
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: https://github.com/actions/checkout@v7
+
+      - name: Set up Docker Buildx (remote BuildKit)
+        uses: https://github.com/docker/setup-buildx-action@v4
+        with:
+          driver: remote
+          endpoint: ${{ env.BUILDKIT_ENDPOINT }}
+
+      - name: Log in to GitHub Container Registry
+        uses: https://github.com/docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: Stephen-A-Steyaert
+          password: ${{ secrets.GHCR_TOKEN }}
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: https://github.com/docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value={{date 'YYYY-MM-DD-HHmmss' tz='America/New_York'}}
+            type=raw,value=latest
+
+      - name: Build and push Docker image
+        uses: https://github.com/docker/build-push-action@v7
+        with:
+          context: ./website
+          file: ./website/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout k8s manifests and Makefile
+        uses: https://github.com/actions/checkout@v7
+
+      - name: Deploy to k3s
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          trap 'rm -f "$KUBECONFIG"' EXIT
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$KUBECONFIG"
+          chmod 600 "$KUBECONFIG"
+          TAG="sha-$(printf '%s' "$GITHUB_SHA" | cut -c1-7)"
+          kubectl apply -f k8s/
+          make k8s-deploy TAG="$TAG"
